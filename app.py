@@ -49,6 +49,7 @@ from healthmate.ui import (
     clean_html,
     get_custom_css,
     load_svg_data_uri,
+    load_svg_favicon_uri,
     render_extraction_pills,
     render_hero_header,
     render_triage_banner,
@@ -61,7 +62,7 @@ from healthmate.ussd import USSD_SHORTCODE, USSDSession, process_sms_triage
 # -----------------------------
 st.set_page_config(
     page_title="HealthMate AI — Clinical Triage",
-    page_icon="🩺",
+    page_icon=load_svg_favicon_uri("logo.svg") or "🩺",
     layout="wide",
     initial_sidebar_state="expanded",
 )

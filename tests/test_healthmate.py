@@ -447,11 +447,15 @@ def test_all_four_ui_themes_generate_clean_css_and_charts():
 # 8. SVG BRANDING HELPER
 # ------------------------------------------------------------------
 def test_svg_logo_loads_clean_data_uri():
-    from healthmate.ui import render_hero_header
+    from healthmate.ui import load_svg_favicon_uri, render_hero_header
 
     uri = load_svg_data_uri("logo.svg", viewbox="185 270 605 695")
     assert uri.startswith("data:image/svg+xml;base64,")
     assert len(uri) > 1000
+
+    fav_uri = load_svg_favicon_uri("logo.svg")
+    assert fav_uri.startswith("data:image/svg+xml;base64,")
+    assert len(fav_uri) > 1000
 
     # Verify hero HTML has zero leading indentation / blank lines (prevents Streamlit Markdown code-block bug)
     hero_html = render_hero_header(

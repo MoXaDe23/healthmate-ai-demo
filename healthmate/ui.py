@@ -204,6 +204,28 @@ def load_svg_data_uri(svg_path: str = "logo.svg", *, viewbox: str | None = None)
     return f"data:image/svg+xml;base64,{encoded}"
 
 
+def load_svg_favicon_uri(svg_path: str = "logo.svg") -> str:
+    """Build a crisp square vector favicon data URI from logo.svg (cropped to the emblem mark)."""
+    if not os.path.exists(svg_path):
+        return ""
+    with open(svg_path, "r", encoding="utf-8") as f:
+        svg_text = f.read()
+
+    # Replace full-canvas white background with a rounded squircle tile framed tightly around the emblem
+    svg_text = re.sub(
+        r"<rect\s+width=['\"]973['\"]\s+height=['\"]1617['\"]\s+fill=['\"]white['\"]\s*/>",
+        "<rect x='132' y='262' width='710' height='710' rx='150' fill='white'/>",
+        svg_text,
+        count=1,
+    )
+    svg_text = re.sub(r"viewBox=['\"][^'\"]+['\"]", "viewBox='132 262 710 710' overflow='hidden'", svg_text, count=1)
+    svg_text = re.sub(r"\swidth=['\"][^'\"]+['\"]", " width='64'", svg_text, count=1)
+    svg_text = re.sub(r"\sheight=['\"][^'\"]+['\"]", " height='64'", svg_text, count=1)
+
+    encoded = base64.b64encode(svg_text.encode("utf-8")).decode("ascii")
+    return f"data:image/svg+xml;base64,{encoded}"
+
+
 def get_custom_css(theme_id: str = "clinical_teal", lite_mode: bool = False) -> str:
     """Return theme-aware, zoom-consistent CSS for HealthMate AI."""
     th = get_theme(theme_id)
