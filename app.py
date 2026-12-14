@@ -9,6 +9,7 @@ from typing import Any, Dict, List
 
 import joblib
 import pandas as pd
+import sklearn
 import streamlit as st
 
 from healthmate import __version__
@@ -75,11 +76,16 @@ st.set_page_config(
 def load_model_bundle() -> Dict[str, Any]:
     try:
         payload = joblib.load("model.joblib")
-        if "model_card" in payload and "disease_profiles" in payload:
+        card = payload.get("model_card", {})
+        if (
+            card
+            and "disease_profiles" in payload
+            and card.get("sklearn_version") == sklearn.__version__
+        ):
             return payload
     except Exception:
         pass
-    # Auto-retrain cleanly if artifact is missing or from an incompatible sklearn version
+    # Auto-retrain cleanly if artifact is missing or pickled under a different sklearn version
     return train_and_benchmark()
 
 
