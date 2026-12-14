@@ -285,13 +285,44 @@ def _split_clauses(text: str) -> List[str]:
     return [c.strip() for c in clauses if c.strip()]
 
 
+# Words that terminate a negation span because an affirmative clause or new symptom group begins
+NEGATION_SCOPE_TERMINATORS = re.compile(
+    r"(?<!\w)(?:"
+    r"and|plus|with|also|just|only|now|still|instead|while|though|"
+    r"i|he|she|they|we|patient|child|"
+    r"have|has|had|having|experiencing|feeling|feels|getting|got|developed|"
+    r"suffering|reports|reported|presenting|complains|"
+    r"na|ne"
+    r")(?!\w)",
+    re.IGNORECASE,
+)
+
+
 def _is_negated_in_clause(clause: str, match_start: int) -> bool:
-    """Check whether a negation cue appears within ~40 characters before the matched term."""
-    window = clause[max(0, match_start - 42):match_start].lower()
+    """Check whether a local negation cue directly governs the matched symptom.
+
+    Terminates negation scope whenever an affirmative clause boundary or additive
+    conjunction (e.g., 'no fever and I have chest pain', 'no fever and difficulty breathing')
+    appears between the negation cue and the symptom so emergencies are never swallowed.
+    """
+    prefix = clause[:match_start].lower()
+    last_neg_end = -1
     for neg in NEGATION_PREFIXES:
-        if re.search(rf"(?<!\w){re.escape(neg)}(?!\w)", window):
-            return True
-    return False
+        for m in re.finditer(rf"(?<!\w){re.escape(neg)}(?!\w)", prefix):
+            if m.end() > last_neg_end:
+                last_neg_end = m.end()
+
+    if last_neg_end < 0:
+        return False
+
+    between = prefix[last_neg_end:].strip()
+    if len(between) > 28 or len(between.split()) > 4:
+        return False
+
+    if between and NEGATION_SCOPE_TERMINATORS.search(between):
+        return False
+
+    return True
 
 
 def translate_multilingual_text(text: str) -> Tuple[str, List[Tuple[str, str]]]:

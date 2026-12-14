@@ -168,6 +168,54 @@ def test_clause_scoped_negation_keeps_positive_clause(model_bundle):
     assert "vomiting" in ext.matched_ml_features
 
 
+@pytest.mark.parametrize(
+    "text,expected_flag,expected_feature",
+    [
+        ("no fever and I have chest pain", "chest_pain", "chest_pain"),
+        ("no fever and difficulty breathing", "sob", "breathlessness"),
+        ("no cough and experiencing severe chest tightness", "chest_pain", "chest_pain"),
+        ("sina homa na kupumua kwa shida", "sob", "breathlessness"),
+    ],
+)
+def test_mixed_negation_and_affirmative_emergency_never_swallowed(
+    model_bundle, text, expected_flag, expected_feature
+):
+    ext = extract_clinical_signals(text, feature_columns=model_bundle["feature_columns"])
+    assert ext.flags["fever"] is False
+    assert ext.flags[expected_flag] is True
+    assert expected_feature in ext.matched_ml_features
+
+    res = triage(
+        symptom_text=text,
+        age=30,
+        sex="Male",
+        pregnant=False,
+        answers={},
+        extraction=ext,
+    )
+    assert res.level == "URGENT"
+    assert res.red_flag_triggered is True
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "no fever and no chest pain",
+        "no chest pain or shortness of breath",
+        "neither vomiting nor diarrhea",
+    ],
+)
+def test_explicit_coordinated_negations_remain_negated(model_bundle, text):
+    ext = extract_clinical_signals(text, feature_columns=model_bundle["feature_columns"])
+    assert ext.flags["chest_pain"] is False
+    assert ext.flags["sob"] is False
+    assert ext.flags["fever"] is False
+    assert ext.flags["vomiting"] is False
+    assert ext.flags["diarrhea"] is False
+    res = triage(text, age=30, sex="Male", pregnant=False, answers={}, extraction=ext)
+    assert res.level == "SELF_CARE"
+
+
 def test_word_boundaries_prevent_substring_false_positives(model_bundle):
     ext = extract_clinical_signals(
         "I took a photo of a shot while sobbing",
@@ -238,6 +286,12 @@ def test_model_artifact_compressed_and_clean(model_bundle):
     assert len(model_bundle["classes"]) == 41
     assert "model_card" in model_bundle
     assert len(model_bundle["model_card"]["benchmarks"]) == 6
+
+    leak = model_bundle["model_card"]["leakage_audit"]
+    assert leak["testing_csv_exact_overlap"] == 41
+    assert leak["disjoint_overlap_verified"] == 0
+    assert leak["disjoint_dev_rows"] + leak["disjoint_test_rows"] == leak["combined_unique_profiles"]
+    assert leak["disjoint_test_rows"] >= 60
 
 
 def test_ml_zero_match_guard(model_bundle):
@@ -483,4 +537,25 @@ def test_streamlit_app_renders_and_runs_clinical_scenarios():
     assert not at.exception
     assert at.session_state["sms_result"] is not None
     assert len(at.session_state["sms_result"]["reply"]) <= 160
+
+    # Verify untouched duration widget (default 0) preserves NLP-parsed duration ('fever for 4 days' -> CLINIC)
+    reset_btn = [b for b in at.button if "Start New Assessment" in b.label][0]
+    reset_btn.click().run()
+    assert at.session_state["duration_days"] == 0
+    at.text_area[0].set_value("fever for 4 days").run()
+    run_btn_en = [b for b in at.button if "Run Clinical Triage" in b.label][0]
+    run_btn_en.click().run()
+    assert not at.exception
+    dur_assess = at.session_state["last_assessment"]
+    assert dur_assess["duration_days"] == 4
+    assert dur_assess["triage"].level == "CLINIC"
+    assert any(rf.code == "prolonged_fever" for rf in dur_assess["triage"].risk_factors)
+
+
+def test_deterministic_urgent_banner_rendered_before_optional_llm_call():
+    with open("app.py", "r", encoding="utf-8") as f:
+        src = f.read()
+    banner_pos = src.index("render_triage_banner(")
+    copilot_pos = src.index("generate_copilot_brief(")
+    assert banner_pos < copilot_pos, "Urgent banner must render before optional LLM copilot network call"
 

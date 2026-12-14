@@ -176,7 +176,7 @@ def _call_gemini(
     model: str,
     system_prompt: str,
     messages: List[Dict[str, str]],
-    timeout: int = 25,
+    timeout: int = 15,
 ) -> str:
     url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
     contents = []
@@ -207,7 +207,7 @@ def _call_openai_compatible(
     system_prompt: str,
     messages: List[Dict[str, str]],
     extra_headers: Optional[Dict[str, str]] = None,
-    timeout: int = 25,
+    timeout: int = 15,
 ) -> str:
     headers = {"Content-Type": "application/json"}
     if api_key:
@@ -237,7 +237,7 @@ def _call_ollama(
     model: str,
     system_prompt: str,
     messages: List[Dict[str, str]],
-    timeout: int = 35,
+    timeout: int = 20,
 ) -> str:
     url = host.rstrip("/") + "/api/chat"
     full_messages = [{"role": "system", "content": system_prompt}] + messages

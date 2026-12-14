@@ -24,17 +24,23 @@ def main() -> None:
     )
     card = payload["model_card"]
     audit = card["train_audit"]
+    leak = card["leakage_audit"]
 
-    print(f"HealthMate AI v{card['version']} — ML Training & Benchmark Report")
-    print("=" * 70)
+    print(f"HealthMate AI v{card['version']} — ML Training & Disjoint Benchmark Report")
+    print("=" * 76)
     print(f"Production Model : {card['production_model']}")
     print(f"scikit-learn     : {card['sklearn_version']}")
     print(f"Artifact         : {MODEL_PATH} ({card['artifact_size_kb']} KB, compress=3)")
     print(
-        f"Training Audit   : {audit['raw_rows']} raw rows -> {audit['unique_rows']} unique profiles "
-        f"| {audit['clean_features']} clean features | {audit['unique_classes']} diseases"
+        f"Leakage Audit    : Training.csv ({audit['raw_rows']} -> {leak['unique_training_rows']} unique) | "
+        f"Testing.csv ({leak['testing_csv_exact_overlap']}/{leak['raw_testing_rows']} exact overlap excluded)"
     )
-    print("-" * 70)
+    print(
+        f"Disjoint Split   : {leak['combined_unique_profiles']} unique profiles -> "
+        f"{leak['disjoint_dev_rows']} dev ({leak['cv_folds']}-fold CV) / "
+        f"{leak['disjoint_test_rows']} disjoint test (verified overlap: {leak['disjoint_overlap_verified']})"
+    )
+    print("-" * 76)
     bench_df = pd.DataFrame(card["benchmarks"])
     cols = [
         "model",

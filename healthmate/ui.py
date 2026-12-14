@@ -966,7 +966,7 @@ def build_benchmark_chart(benchmarks: List[Dict[str, Any]], theme_id: str = "cli
     df = pd.DataFrame(benchmarks)
     fig = go.Figure()
     metrics = [
-        ("cv5_top1", "5-Fold CV Top-1 (Full)", "#64748B" if th.is_dark else "#94A3B8"),
+        ("cv5_top1", "Disjoint CV Top-1 (Full)", "#64748B" if th.is_dark else "#94A3B8"),
         ("cv5_partial60_top1", "60% Missing Symptoms Top-1", th.primary),
         ("cv5_partial60_top3", "60% Missing Symptoms Top-3", "#FFB922"),
     ]

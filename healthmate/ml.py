@@ -30,7 +30,7 @@ from sklearn.feature_extraction.text import TfidfVectorizer
 from sklearn.linear_model import LogisticRegression
 from sklearn.metrics import accuracy_score, f1_score, log_loss, top_k_accuracy_score
 from sklearn.metrics.pairwise import cosine_similarity
-from sklearn.model_selection import StratifiedKFold
+from sklearn.model_selection import StratifiedKFold, train_test_split
 from sklearn.naive_bayes import ComplementNB
 
 from healthmate.knowledge_base import (
@@ -223,22 +223,52 @@ def train_and_benchmark(
     test_csv: str = os.path.join("data", "Testing.csv"),
     model_path: str = "model.joblib",
 ) -> Dict[str, Any]:
-    """Run zero-leakage deduplicated CV + held-out + partial-symptom benchmark and save compressed artifact."""
+    """Run zero-leakage deduplicated CV + provably disjoint held-out benchmark and save compressed artifact."""
     X_raw, y_raw, train_audit = load_and_clean_csv(train_csv)
-    X_test, y_test, test_audit = load_and_clean_csv(test_csv)
+    X_test_raw, y_test_raw, test_audit = load_and_clean_csv(test_csv)
 
     # Align test columns strictly to training features
-    X_test = X_test.reindex(columns=X_raw.columns, fill_value=0)
+    X_test_raw = X_test_raw.reindex(columns=X_raw.columns, fill_value=0)
 
-    # Deduplicate Training.csv BEFORE splitting so identical rows never leak across train/val folds!
-    dedup_df = X_raw.copy()
-    dedup_df["__target__"] = y_raw.values
-    dedup_df = dedup_df.drop_duplicates().reset_index(drop=True)
-    X_unique = dedup_df.drop(columns=["__target__"])
-    y_unique = dedup_df["__target__"]
+    # Audit exact cross-file overlap between Training.csv and Testing.csv
+    tr_df = X_raw.copy()
+    tr_df["__target__"] = y_raw.values
+    tr_unique = tr_df.drop_duplicates().reset_index(drop=True)
 
-    classes = np.sort(y_unique.unique())
-    skf = StratifiedKFold(n_splits=5, shuffle=True, random_state=42)
+    te_df = X_test_raw.copy()
+    te_df["__target__"] = y_test_raw.values
+    overlap_df = pd.merge(te_df, tr_unique, how="inner")
+    testing_exact_overlap = int(len(overlap_df))
+
+    # Pool both files, deduplicate globally, and build a genuinely disjoint stratified 80/20 split
+    all_unique = pd.concat([tr_df, te_df], ignore_index=True).drop_duplicates().reset_index(drop=True)
+    X_all = all_unique.drop(columns=["__target__"])
+    y_all = all_unique["__target__"]
+    classes = np.sort(y_all.unique())
+
+    X_dev, X_disjoint_test, y_dev, y_disjoint_test = train_test_split(
+        X_all,
+        y_all,
+        test_size=0.20,
+        random_state=42,
+        stratify=y_all,
+    )
+    X_dev = X_dev.reset_index(drop=True)
+    y_dev = y_dev.reset_index(drop=True)
+    X_disjoint_test = X_disjoint_test.reset_index(drop=True)
+    y_disjoint_test = y_disjoint_test.reset_index(drop=True)
+
+    # Verify ZERO overlap between X_dev and X_disjoint_test
+    dev_check = X_dev.copy()
+    dev_check["__target__"] = y_dev.values
+    test_check = X_disjoint_test.copy()
+    test_check["__target__"] = y_disjoint_test.values
+    disjoint_overlap = int(len(pd.merge(dev_check, test_check, how="inner")))
+    if disjoint_overlap != 0:
+        raise RuntimeError(f"Expected 0 overlap in disjoint split, found {disjoint_overlap}")
+
+    n_cv_splits = min(4, int(y_dev.value_counts().min()))
+    skf = StratifiedKFold(n_splits=n_cv_splits, shuffle=True, random_state=42)
 
     benchmarks: List[Dict[str, Any]] = []
     candidates = build_candidate_models(random_state=42)
@@ -248,11 +278,11 @@ def train_and_benchmark(
         cv_p40_top1, cv_p40_top3 = [], []
         cv_p60_top1, cv_p60_top3 = [], []
 
-        for fold_idx, (tr_idx, val_idx) in enumerate(skf.split(X_unique, y_unique)):
-            X_tr_fold = X_unique.iloc[tr_idx]
-            y_tr_fold = y_unique.iloc[tr_idx]
-            X_val_fold = X_unique.iloc[val_idx]
-            y_val_fold = y_unique.iloc[val_idx]
+        for fold_idx, (tr_idx, val_idx) in enumerate(skf.split(X_dev, y_dev)):
+            X_tr_fold = X_dev.iloc[tr_idx]
+            y_tr_fold = y_dev.iloc[tr_idx]
+            X_val_fold = X_dev.iloc[val_idx]
+            y_val_fold = y_dev.iloc[val_idx]
 
             # Apply partial-symptom augmentation ONLY inside training fold (zero leakage)
             use_aug = model_name == "Calibrated Soft-Voting Ensemble"
@@ -284,28 +314,29 @@ def train_and_benchmark(
             cv_p60_top1.append(m_p60["top1_acc"])
             cv_p60_top3.append(m_p60["top3_acc"])
 
-        # Fit on all unique training profiles and evaluate on strictly held-out Testing.csv
-        final_clf = build_candidate_models(random_state=42)[model_name]
+        # Fit strictly on X_dev and evaluate on provably disjoint unseen X_disjoint_test
+        eval_clf = build_candidate_models(random_state=42)[model_name]
         if model_name == "Calibrated Soft-Voting Ensemble":
-            X_train_full, y_train_full = augment_partial_symptoms(
-                X_unique, y_unique, copies_per_row=8, rng=np.random.default_rng(42)
+            X_dev_fit, y_dev_fit = augment_partial_symptoms(
+                X_dev, y_dev, copies_per_row=8, rng=np.random.default_rng(42)
             )
         else:
-            X_train_full, y_train_full = X_unique, y_unique
-        final_clf.fit(X_train_full, y_train_full)
+            X_dev_fit, y_dev_fit = X_dev, y_dev
+        eval_clf.fit(X_dev_fit, y_dev_fit)
 
-        test_full = _safe_eval_metrics(final_clf, X_test, y_test, classes)
-        # Average 50% partial-symptom test stress across 5 seeds
+        test_full = _safe_eval_metrics(eval_clf, X_disjoint_test, y_disjoint_test, classes)
+        # Average 50% partial-symptom test stress across 5 seeds on strictly disjoint profiles
         p50_t1, p50_t3 = [], []
         for s in range(5):
-            X_te_p50 = _make_partial_stress_set(X_test, drop_rate=0.50, seed=500 + s)
-            mp = _safe_eval_metrics(final_clf, X_te_p50, y_test, classes)
+            X_te_p50 = _make_partial_stress_set(X_disjoint_test, drop_rate=0.50, seed=500 + s)
+            mp = _safe_eval_metrics(eval_clf, X_te_p50, y_disjoint_test, classes)
             p50_t1.append(mp["top1_acc"])
             p50_t3.append(mp["top3_acc"])
 
         benchmarks.append({
             "model": model_name,
             "augmented_training": model_name == "Calibrated Soft-Voting Ensemble",
+            "cv_folds": n_cv_splits,
             "cv5_top1": round(float(np.mean(cv_top1)), 4),
             "cv5_top3": round(float(np.mean(cv_top3)), 4),
             "cv5_macro_f1": round(float(np.mean(cv_f1)), 4),
@@ -320,23 +351,42 @@ def train_and_benchmark(
             "heldout_partial50_top3": round(float(np.mean(p50_t3)), 4),
         })
 
-        if model_name == "Calibrated Soft-Voting Ensemble":
-            production_model = final_clf
+    # After recording strictly disjoint benchmarks, refit final production model on all unique profiles
+    production_model = build_candidate_models(random_state=42)["Calibrated Soft-Voting Ensemble"]
+    X_prod_fit, y_prod_fit = augment_partial_symptoms(
+        X_all, y_all, copies_per_row=8, rng=np.random.default_rng(42)
+    )
+    production_model.fit(X_prod_fit, y_prod_fit)
+    disease_profiles = compute_disease_profiles(X_all, y_all)
 
-    disease_profiles = compute_disease_profiles(X_unique, y_unique)
+    leakage_audit = {
+        "raw_training_rows": train_audit["raw_rows"],
+        "unique_training_rows": int(len(tr_unique)),
+        "raw_testing_rows": test_audit["raw_rows"],
+        "testing_csv_exact_overlap": testing_exact_overlap,
+        "combined_unique_profiles": int(len(all_unique)),
+        "disjoint_dev_rows": int(len(X_dev)),
+        "disjoint_test_rows": int(len(X_disjoint_test)),
+        "disjoint_overlap_verified": disjoint_overlap,
+        "cv_folds": n_cv_splits,
+    }
 
     payload = {
         "model": production_model,
-        "feature_columns": list(X_unique.columns),
+        "feature_columns": list(X_all.columns),
         "classes": list(classes),
         "disease_profiles": disease_profiles,
         "model_card": {
-            "version": "2.0.0",
+            "version": "2.0.1",
             "production_model": "Calibrated Soft-Voting Ensemble (LogisticRegression + ComplementNB + ExtraTrees)",
-            "training_strategy": "Deduplicated unique profiles (zero CV leakage) + in-fold partial-symptom dropout augmentation",
+            "training_strategy": (
+                "Global deduplication + provably 0-overlap disjoint 80/20 held-out evaluation "
+                "+ strictly in-fold partial-symptom dropout augmentation"
+            ),
             "sklearn_version": sklearn.__version__,
             "train_audit": train_audit,
             "test_audit": test_audit,
+            "leakage_audit": leakage_audit,
             "benchmarks": benchmarks,
         },
     }

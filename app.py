@@ -137,12 +137,13 @@ def _init_state() -> None:
         "age": 28,
         "sex": "Female",
         "pregnant": False,
-        "duration_days": 1,
+        "duration_days": 0,
         "include_temp": False,
         "temp_c": 37.2,
         "pain_scale": 2,
         "last_assessment": None,
         "case_history": [],
+        "copilot_pending": False,
         "copilot_brief": None,
         "copilot_error": None,
         "copilot_chat": [],
@@ -166,6 +167,7 @@ def _clear_checkboxes() -> None:
 def _apply_preset(preset_id: str) -> None:
     _clear_checkboxes()
     st.session_state["last_assessment"] = None
+    st.session_state["copilot_pending"] = False
     st.session_state["copilot_brief"] = None
     st.session_state["copilot_error"] = None
     st.session_state["copilot_chat"] = []
@@ -252,11 +254,12 @@ def _reset_assessment() -> None:
     st.session_state["age"] = 28
     st.session_state["sex"] = "Female"
     st.session_state["pregnant"] = False
-    st.session_state["duration_days"] = 1
+    st.session_state["duration_days"] = 0
     st.session_state["include_temp"] = False
     st.session_state["temp_c"] = 37.2
     st.session_state["pain_scale"] = 2
     st.session_state["last_assessment"] = None
+    st.session_state["copilot_pending"] = False
     st.session_state["copilot_brief"] = None
     st.session_state["copilot_error"] = None
     st.session_state["copilot_chat"] = []
@@ -515,7 +518,12 @@ with tab_triage:
 
         r3, r4 = st.columns(2)
         duration_days = r3.number_input(
-            T["duration_days"], min_value=0, max_value=365, step=1, key="duration_days"
+            T["duration_days"],
+            min_value=0,
+            max_value=365,
+            step=1,
+            key="duration_days",
+            help="Leave at 0 to automatically detect symptom duration from your text (e.g., 'for 4 days').",
         )
         if sex == "Female":
             pregnant = r4.checkbox(T["pregnant"], key="pregnant")
@@ -582,6 +590,11 @@ with tab_triage:
                 extraction.matched_ml_features,
                 top_k=4,
             )
+            eff_duration = (
+                int(duration_days)
+                if int(duration_days) > 0
+                else extraction.parsed_duration_days
+            )
             triage_res = triage(
                 symptom_text=symptom_text,
                 age=int(age),
@@ -590,7 +603,7 @@ with tab_triage:
                 answers=answers,
                 language=language,
                 region=region,
-                duration_days=int(duration_days) if duration_days > 0 else extraction.parsed_duration_days,
+                duration_days=eff_duration,
                 temp_c=temp_c,
                 pain_scale=int(pain_scale),
                 selected_chips=selected_chips,
@@ -606,7 +619,7 @@ with tab_triage:
                 "age": int(age),
                 "sex": sex,
                 "pregnant": bool(pregnant),
-                "duration_days": int(duration_days),
+                "duration_days": eff_duration,
                 "temp_c": temp_c,
                 "pain_scale": int(pain_scale),
                 "symptom_text": symptom_text,
@@ -620,6 +633,8 @@ with tab_triage:
             st.session_state["copilot_brief"] = None
             st.session_state["copilot_error"] = None
             st.session_state["copilot_chat"] = []
+            # Defer optional LLM call until AFTER deterministic triage & urgent banner render
+            st.session_state["copilot_pending"] = bool(llm_config.is_ready)
 
             snippet = (symptom_text.strip() or ", ".join(selected_chips) or "Clinical check")[:42]
             st.session_state["case_history"].append({
@@ -628,32 +643,6 @@ with tab_triage:
                 "acuity": triage_res.acuity_score,
                 "snippet": snippet,
             })
-
-            # Automatically run live LLM Copilot if connected
-            if llm_config.is_ready:
-                case_ctx = {
-                    "age": assessment["age"],
-                    "sex": assessment["sex"],
-                    "pregnant": assessment["pregnant"],
-                    "region": assessment["region"],
-                    "symptom_text": assessment["symptom_text"],
-                    "matched_features": extraction.matched_ml_features,
-                    "negated_terms": extraction.negated_terms,
-                    "triage_level": triage_res.level,
-                    "acuity_score": triage_res.acuity_score,
-                    "reasons": triage_res.reasons,
-                    "ml_predictions": ml_preds if ml_sufficient else [],
-                    "sbar_summary": triage_res.sbar_summary,
-                }
-                with st.spinner("Generating live AI Clinical Copilot brief..."):
-                    try:
-                        st.session_state["copilot_brief"] = generate_copilot_brief(
-                            llm_config,
-                            language=language,
-                            case_context=case_ctx,
-                        )
-                    except Exception as exc:
-                        st.session_state["copilot_error"] = str(exc)
 
     # --- Render Persisted Assessment Results ---
     assessment = st.session_state.get("last_assessment")
@@ -780,8 +769,36 @@ with tab_triage:
                     st.markdown("---")
 
         # 5. Live AI Clinical Copilot + Interactive Follow-Up Q&A Chat
+        # Runs AFTER deterministic urgent banner, dispatch hotline, triage guidance, and ML cards
+        # have already rendered so network/LLM latency NEVER delays emergency instructions.
         st.markdown(f"#### 🤖 {T['copilot_header']}")
         if llm_config.is_ready:
+            if st.session_state.get("copilot_pending"):
+                st.session_state["copilot_pending"] = False
+                case_ctx = {
+                    "age": assessment["age"],
+                    "sex": assessment["sex"],
+                    "pregnant": assessment["pregnant"],
+                    "region": assessment["region"],
+                    "symptom_text": assessment["symptom_text"],
+                    "matched_features": extraction.matched_ml_features,
+                    "negated_terms": extraction.negated_terms,
+                    "triage_level": res.level,
+                    "acuity_score": res.acuity_score,
+                    "reasons": res.reasons,
+                    "ml_predictions": ml_preds if ml_sufficient else [],
+                    "sbar_summary": res.sbar_summary,
+                }
+                with st.spinner("Generating optional AI Clinical Copilot brief (triage guidance above is already final)..."):
+                    try:
+                        st.session_state["copilot_brief"] = generate_copilot_brief(
+                            llm_config,
+                            language=language,
+                            case_context=case_ctx,
+                        )
+                    except Exception as exc:
+                        st.session_state["copilot_error"] = str(exc)
+
             if st.session_state.get("copilot_error"):
                 st.warning(
                     f"Could not reach {LLM_PROVIDERS[llm_config.provider].label}: "
@@ -1110,19 +1127,26 @@ with tab_ussd:
 with tab_model:
     card = model_bundle["model_card"]
     audit = card["train_audit"]
-    test_audit = card["test_audit"]
+    leak = card.get("leakage_audit", {})
     benchmarks = card["benchmarks"]
 
     st.markdown("### 🧠 ML Model Card & Honest Zero-Leakage Benchmarks")
     st.caption(
-        "Unlike naive splits that leak duplicated Kaggle rows and report misleading 1.00 accuracy, "
-        "HealthMate AI v2.0 deduplicates unique profiles **before** cross-validation and stress-tests "
-        "models under **40%–60% missing symptoms** to mirror real-world patient inputs."
+        "Unlike naive splits that leak duplicated Kaggle rows (including 41/42 exact overlaps between "
+        "`Training.csv` and `Testing.csv`), HealthMate AI globally deduplicates all profiles and builds "
+        "a **provably 0-overlap disjoint held-out test split** plus **40%–60% missing-symptom stress tests**."
     )
 
     m1, m2, m3, m4 = st.columns(4)
-    m1.metric("Raw → Unique Profiles", f"{audit['raw_rows']:,} → {audit['unique_rows']}")
-    m2.metric("Clean Features / Classes", f"{audit['clean_features']} / {audit['unique_classes']}")
+    m1.metric(
+        "Raw → Unique Profiles",
+        f"{audit['raw_rows']:,} → {leak.get('combined_unique_profiles', audit['unique_rows'])}",
+    )
+    m2.metric(
+        "Disjoint Dev / Test Split",
+        f"{leak.get('disjoint_dev_rows', 0)} / {leak.get('disjoint_test_rows', 0)}",
+        delta=f"Overlap: {leak.get('disjoint_overlap_verified', 0)} (excluded {leak.get('testing_csv_exact_overlap', 0)}/{leak.get('raw_testing_rows', 42)} CSV dupes)",
+    )
     m3.metric("Compressed Artifact", f"{card.get('artifact_size_kb', 0)} KB", delta="-94% vs v1 (21.6 MB)")
     ens_row = next((b for b in benchmarks if "Ensemble" in b["model"]), benchmarks[-1])
     m4.metric(
@@ -1131,9 +1155,11 @@ with tab_model:
         delta=f"Top-1: {ens_row['cv5_partial60_top1'] * 100:.1f}%",
     )
 
-    st.markdown(f"**Production Model:** `{card['production_model']}`  \n"
-                f"**Training Strategy:** {card['training_strategy']}  \n"
-                f"**Runtime:** `scikit-learn {card['sklearn_version']}` · Held-out Test Set: `{test_audit['raw_rows']} rows`")
+    st.markdown(
+        f"**Production Model:** `{card['production_model']}`  \n"
+        f"**Training Strategy:** {card['training_strategy']}  \n"
+        f"**Runtime:** `scikit-learn {card['sklearn_version']}` · Features / Classes: `{audit['clean_features']} / {audit['unique_classes']}`"
+    )
 
     if not lite_mode:
         st.plotly_chart(
@@ -1145,14 +1171,18 @@ with tab_model:
     bench_df = pd.DataFrame(benchmarks).rename(columns={
         "model": "Model",
         "augmented_training": "In-Fold Dropout Aug",
-        "cv5_top1": "CV5 Top-1",
-        "cv5_top3": "CV5 Top-3",
-        "cv5_macro_f1": "CV5 Macro-F1",
+        "cv_folds": "CV Folds",
+        "cv5_top1": "CV Top-1",
+        "cv5_top3": "CV Top-3",
+        "cv5_macro_f1": "CV Macro-F1",
         "cv5_partial40_top1": "40% Missing Top-1",
         "cv5_partial60_top1": "60% Missing Top-1",
         "cv5_partial60_top3": "60% Missing Top-3",
-        "heldout_test_top1": "Held-out Test Top-1",
-        "heldout_partial50_top3": "Test 50% Missing Top-3",
+        "heldout_test_top1": "Disjoint Test Top-1",
+        "heldout_test_top3": "Disjoint Test Top-3",
+        "heldout_test_logloss": "Disjoint Log-Loss",
+        "heldout_partial50_top1": "Disjoint 50% Missing Top-1",
+        "heldout_partial50_top3": "Disjoint 50% Missing Top-3",
     })
     st.dataframe(bench_df, width="stretch", hide_index=True)
 
