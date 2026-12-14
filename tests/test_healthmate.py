@@ -415,7 +415,7 @@ def test_llm_gemini_dispatch_mocked():
     fake_resp.json.return_value = {
         "candidates": [{"content": {"parts": [{"text": "Mocked clinical guidance"}]}}]
     }
-    cfg = LLMConfig(provider="gemini", api_key="test-key", model="gemini-2.5-flash")
+    cfg = LLMConfig(provider="gemini", api_key="test-key", model="gemini-3.5-flash-lite")
     with patch("healthmate.llm.requests.post", return_value=fake_resp) as mock_post:
         out = invoke_llm(cfg, "system prompt", [{"role": "user", "content": "hello"}])
     assert out == "Mocked clinical guidance"
@@ -478,82 +478,83 @@ def test_svg_logo_loads_clean_data_uri():
 def test_streamlit_app_renders_and_runs_clinical_scenarios():
     from streamlit.testing.v1 import AppTest
 
-    at = AppTest.from_file("app.py", default_timeout=45)
-    at.run()
-    assert not at.exception, f"Initial render failed: {at.exception}"
+    with patch("healthmate.llm.generate_copilot_brief", return_value="Mocked live clinical brief"):
+        at = AppTest.from_file("app.py", default_timeout=45)
+        at.run()
+        assert not at.exception, f"Initial render failed: {at.exception}"
 
-    # Click 'Luganda Malaria' preset (2nd preset button)
-    malaria_btn = [b for b in at.button if "Luganda Malaria" in b.label][0]
-    malaria_btn.click().run()
-    assert not at.exception
-    assert at.session_state["language"] == "Luganda"
-    assert "omusujja" in at.session_state["symptom_text"]
-
-    # Click primary Run Triage button
-    run_btn = [b for b in at.button if "Obulagirizi" in b.label][0]
-    run_btn.click().run()
-    assert not at.exception
-    assessment = at.session_state["last_assessment"]
-    assert assessment is not None
-    assert assessment["triage"].level in ("CLINIC", "URGENT")
-    assert any(p["condition"] == "Malaria" for p in assessment["ml_predictions"][:3])
-
-    # Click 'Cardiac Urgent' preset and run
-    cardiac_btn = [b for b in at.button if "Cardiac Urgent" in b.label][0]
-    cardiac_btn.click().run()
-    assert not at.exception
-    run_btn_en = [b for b in at.button if "Run Clinical Triage" in b.label][0]
-    run_btn_en.click().run()
-    assert not at.exception
-    cardiac_assess = at.session_state["last_assessment"]
-    assert cardiac_assess["triage"].level == "URGENT"
-    assert cardiac_assess["triage"].acuity_score >= 80
-    assert any("Heart Attack" in p["condition"] for p in cardiac_assess["ml_predictions"][:3])
-
-    # Click Reset button and verify clean state reset (fixes v1 nested button bug!)
-    reset_btn = [b for b in at.button if "Start New Assessment" in b.label][0]
-    reset_btn.click().run()
-    assert not at.exception
-    assert at.session_state["last_assessment"] is None
-    assert at.session_state["symptom_text"] == ""
-    assert at.session_state["chk_chest_pain_now"] is False
-
-    # Test Mild Cold (+Negation) scenario
-    mild_btn = [b for b in at.button if "Mild Cold" in b.label][0]
-    mild_btn.click().run()
-    run_btn_en = [b for b in at.button if "Run Clinical Triage" in b.label][0]
-    run_btn_en.click().run()
-    assert not at.exception
-    mild_assess = at.session_state["last_assessment"]
-    assert mild_assess["triage"].level == "SELF_CARE"
-    assert len(mild_assess["extraction"].negated_terms) >= 2
-
-    # Exercise live USSD keypad + SMS gateway right inside Streamlit state
-    for key_label in ("1", "2", "1", "2"):
-        btn = [b for b in at.button if b.label == key_label][0]
-        btn.click().run()
+        # Click 'Luganda Malaria' preset (2nd preset button)
+        malaria_btn = [b for b in at.button if "Luganda Malaria" in b.label][0]
+        malaria_btn.click().run()
         assert not at.exception
-    assert at.session_state["ussd_session"].completed is True
-    assert at.session_state["ussd_session"].final_level == "URGENT"
+        assert at.session_state["language"] == "Luganda"
+        assert "omusujja" in at.session_state["symptom_text"]
 
-    sms_btn = [b for b in at.button if "Send SMS" in b.label][0]
-    sms_btn.click().run()
-    assert not at.exception
-    assert at.session_state["sms_result"] is not None
-    assert len(at.session_state["sms_result"]["reply"]) <= 160
+        # Click primary Run Triage button
+        run_btn = [b for b in at.button if "Obulagirizi" in b.label][0]
+        run_btn.click().run()
+        assert not at.exception
+        assessment = at.session_state["last_assessment"]
+        assert assessment is not None
+        assert assessment["triage"].level in ("CLINIC", "URGENT")
+        assert any(p["condition"] == "Malaria" for p in assessment["ml_predictions"][:3])
 
-    # Verify untouched duration widget (default 0) preserves NLP-parsed duration ('fever for 4 days' -> CLINIC)
-    reset_btn = [b for b in at.button if "Start New Assessment" in b.label][0]
-    reset_btn.click().run()
-    assert at.session_state["duration_days"] == 0
-    at.text_area[0].set_value("fever for 4 days").run()
-    run_btn_en = [b for b in at.button if "Run Clinical Triage" in b.label][0]
-    run_btn_en.click().run()
-    assert not at.exception
-    dur_assess = at.session_state["last_assessment"]
-    assert dur_assess["duration_days"] == 4
-    assert dur_assess["triage"].level == "CLINIC"
-    assert any(rf.code == "prolonged_fever" for rf in dur_assess["triage"].risk_factors)
+        # Click 'Cardiac Urgent' preset and run
+        cardiac_btn = [b for b in at.button if "Cardiac Urgent" in b.label][0]
+        cardiac_btn.click().run()
+        assert not at.exception
+        run_btn_en = [b for b in at.button if "Run Clinical Triage" in b.label][0]
+        run_btn_en.click().run()
+        assert not at.exception
+        cardiac_assess = at.session_state["last_assessment"]
+        assert cardiac_assess["triage"].level == "URGENT"
+        assert cardiac_assess["triage"].acuity_score >= 80
+        assert any("Heart Attack" in p["condition"] for p in cardiac_assess["ml_predictions"][:3])
+
+        # Click Reset button and verify clean state reset (fixes v1 nested button bug!)
+        reset_btn = [b for b in at.button if "Start New Assessment" in b.label][0]
+        reset_btn.click().run()
+        assert not at.exception
+        assert at.session_state["last_assessment"] is None
+        assert at.session_state["symptom_text"] == ""
+        assert at.session_state["chk_chest_pain_now"] is False
+
+        # Test Mild Cold (+Negation) scenario
+        mild_btn = [b for b in at.button if "Mild Cold" in b.label][0]
+        mild_btn.click().run()
+        run_btn_en = [b for b in at.button if "Run Clinical Triage" in b.label][0]
+        run_btn_en.click().run()
+        assert not at.exception
+        mild_assess = at.session_state["last_assessment"]
+        assert mild_assess["triage"].level == "SELF_CARE"
+        assert len(mild_assess["extraction"].negated_terms) >= 2
+
+        # Exercise live USSD keypad + SMS gateway right inside Streamlit state
+        for key_label in ("1", "2", "1", "2"):
+            btn = [b for b in at.button if b.label == key_label][0]
+            btn.click().run()
+            assert not at.exception
+        assert at.session_state["ussd_session"].completed is True
+        assert at.session_state["ussd_session"].final_level == "URGENT"
+
+        sms_btn = [b for b in at.button if "Send SMS" in b.label][0]
+        sms_btn.click().run()
+        assert not at.exception
+        assert at.session_state["sms_result"] is not None
+        assert len(at.session_state["sms_result"]["reply"]) <= 160
+
+        # Verify untouched duration widget (default 0) preserves NLP-parsed duration ('fever for 4 days' -> CLINIC)
+        reset_btn = [b for b in at.button if "Start New Assessment" in b.label][0]
+        reset_btn.click().run()
+        assert at.session_state["duration_days"] == 0
+        at.text_area[0].set_value("fever for 4 days").run()
+        run_btn_en = [b for b in at.button if "Run Clinical Triage" in b.label][0]
+        run_btn_en.click().run()
+        assert not at.exception
+        dur_assess = at.session_state["last_assessment"]
+        assert dur_assess["duration_days"] == 4
+        assert dur_assess["triage"].level == "CLINIC"
+        assert any(rf.code == "prolonged_fever" for rf in dur_assess["triage"].risk_factors)
 
 
 def test_deterministic_urgent_banner_rendered_before_optional_llm_call():

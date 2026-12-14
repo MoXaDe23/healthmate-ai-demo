@@ -29,8 +29,13 @@ LLM_PROVIDERS: Dict[str, LLMProviderSpec] = {
     "gemini": LLMProviderSpec(
         id="gemini",
         label="Google Gemini (Free Tier Available)",
-        default_model="gemini-2.5-flash",
-        models=["gemini-2.5-flash", "gemini-2.0-flash", "gemini-2.5-flash-lite"],
+        default_model="gemini-3.5-flash-lite",
+        models=[
+            "gemini-3.5-flash-lite",
+            "gemini-3.5-flash",
+            "gemini-flash-lite-latest",
+            "gemini-flash-latest",
+        ],
         env_var="GEMINI_API_KEY",
         free_tier_hint="Get a free API key at aistudio.google.com/apikey",
     ),
@@ -176,7 +181,7 @@ def _call_gemini(
     model: str,
     system_prompt: str,
     messages: List[Dict[str, str]],
-    timeout: int = 15,
+    timeout: int = 25,
 ) -> str:
     url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
     contents = []

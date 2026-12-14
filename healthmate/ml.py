@@ -391,11 +391,15 @@ def train_and_benchmark(
         },
     }
 
-    joblib.dump(payload, model_path, compress=3)
-    size_kb = round(os.path.getsize(model_path) / 1024.0, 1)
-    payload["model_card"]["artifact_size_kb"] = size_kb
-    # Re-dump with recorded size
-    joblib.dump(payload, model_path, compress=3)
+    try:
+        joblib.dump(payload, model_path, compress=3)
+        size_kb = round(os.path.getsize(model_path) / 1024.0, 1)
+        payload["model_card"]["artifact_size_kb"] = size_kb
+        # Re-dump with recorded size
+        joblib.dump(payload, model_path, compress=3)
+    except OSError:
+        # Read-only cloud container fallback: keep trained model cached in memory
+        payload["model_card"]["artifact_size_kb"] = 0.0
     return payload
 
 
