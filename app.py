@@ -63,7 +63,7 @@ from healthmate.ussd import USSD_SHORTCODE, USSDSession, process_sms_triage
 # -----------------------------
 st.set_page_config(
     page_title="HealthMate AI — Clinical Triage",
-    page_icon=load_svg_favicon_uri("logo.svg") or "🩺",
+    page_icon=load_svg_favicon_uri("Logo-Head.svg") or "🩺",
     layout="wide",
     initial_sidebar_state="expanded",
 )
@@ -101,7 +101,7 @@ def cached_ollama_models(host: str = "http://localhost:11434") -> List[str]:
 
 @st.cache_data
 def load_branding_uris() -> tuple[str, str]:
-    icon_uri = load_svg_data_uri("logo.svg", viewbox="185 270 605 695")
+    icon_uri = load_svg_data_uri("Logo-Head.svg") or load_svg_data_uri("logo.svg", viewbox="185 270 605 695")
     lockup_uri = load_svg_data_uri("logo.svg", viewbox="75 270 825 1140")
     return icon_uri, lockup_uri
 
